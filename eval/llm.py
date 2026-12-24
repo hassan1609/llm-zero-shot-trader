@@ -8,6 +8,7 @@ Supported providers (set in config.yaml -> models[].provider):
   - "claude_cli" : Claude Code headless (`claude -p`), uses your Claude Pro/Max login, no API key
   - "codex_cli"  : Codex CLI (`codex exec`), uses your ChatGPT plan login
   - "gemini_cli" : Gemini CLI headless, uses your Google AI Pro login
+  - "antigravity_cli" : Antigravity CLI (`agy -p`), Gemini models via your Google login
                    (CLI runs go through each vendor's agent harness: report them as
                     "model as shipped in its CLI", and log the model each run used)
   - "mock"       : deterministic fake model for smoke tests, no network, no cost
@@ -97,7 +98,7 @@ def complete(
     _load_dotenv()
     t0 = time.time()
 
-    if provider in ("claude_cli", "codex_cli", "gemini_cli"):
+    if provider in ("claude_cli", "codex_cli", "gemini_cli", "antigravity_cli"):
         return _cli_complete(provider, model, system, user, t0)
 
     if provider == "mock":
@@ -185,8 +186,15 @@ def _cli_complete(provider: str, model: str, system: str, user: Any, t0: float) 
     if not isinstance(user, str):
         raise ValueError("CLI providers take text prompts only (no images)")
     prompt = f"{system}\n\n---\n\n{user}\n\nReply with your final answer only. Do not run tools or edit files."
-    exe = {"claude_cli": "claude", "codex_cli": "codex", "gemini_cli": "gemini"}[provider]
-    path = shutil.which(exe)
+    exe = {"claude_cli": "claude", "codex_cli": "codex", "gemini_cli": "gemini", "antigravity_cli": "agy"}[provider]
+    # where the tools live when they are not on PATH (macOS installs seen in practice)
+    fallbacks = {
+        "claude": [os.path.expanduser("~/.local/bin/claude")],
+        "codex": ["/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", "/Applications/Codex.app/Contents/Resources/codex"],
+        "agy": [os.path.expanduser("~/.gemini/bin/agy")],
+    }
+    path = os.environ.get(f"{exe.upper()}_BIN") or shutil.which(exe) or next(
+        (f for f in fallbacks.get(exe, []) if os.path.exists(f)), None)
     if not path:
         raise RuntimeError(f"`{exe}` not found on PATH; install and sign in to it first")
     timeout = int(os.environ.get("LLM_CLI_TIMEOUT_S", "600"))
@@ -212,6 +220,19 @@ def _cli_complete(provider: str, model: str, system: str, user: Any, t0: float) 
             cmd.append("-")  # prompt from stdin
             _with_retry(lambda: _run(cmd, prompt, wd, timeout))
             text = open(last, encoding="utf-8").read() if os.path.exists(last) else ""
+        elif provider == "antigravity_cli":
+            cmd = [path, "-p", prompt, "--output-format", "json", "--sandbox", "--disable-slash-commands",
+                   "--print-timeout", f"{timeout}s"]
+            if model and model != "default":
+                cmd += ["--model", model]
+            out = _with_retry(lambda: _run(cmd, "", wd, timeout + 30))
+            d = json.loads(out[out.find("{"):])
+            if d.get("status") != "SUCCESS":
+                raise RuntimeError(f"agy error: {str(d)[:300]}")
+            text = d.get("response", "")
+            u = d.get("usage") or {}
+            tin, tout = u.get("input_tokens", 0), u.get("output_tokens", 0)
+            used_model = d.get("model") or model
         else:
             cmd = [path, "--output-format", "json"]
             if model and model != "default":
