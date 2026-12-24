@@ -1,7 +1,7 @@
 # Pin on day 1. The test window MUST start after the models' training cutoffs.
 models:
   primary:
-    provider: openai              # openai | anthropic | mock
+    provider: openai              # openai | anthropic | gemini | openrouter | mock
     model: REPLACE_WITH_EXACT_MODEL_ID
     training_cutoff: "YYYY-MM"
   comparison:

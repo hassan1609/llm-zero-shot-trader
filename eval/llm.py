@@ -3,6 +3,8 @@
 Supported providers (set in config.yaml -> models[].provider):
   - "openai"     : OpenAI Chat Completions (needs OPENAI_API_KEY)
   - "anthropic"  : Anthropic Messages API (needs ANTHROPIC_API_KEY)
+  - "gemini"     : Google Gemini API via its OpenAI-compatible endpoint (needs GEMINI_API_KEY; has a free tier)
+  - "openrouter" : OpenRouter, OpenAI-compatible; model ids ending in ":free" cost nothing (needs OPENROUTER_API_KEY)
   - "mock"       : deterministic fake model for smoke tests, no network, no cost
 
 Every call returns an LLMResult with the text, token counts and latency so the
@@ -29,6 +31,38 @@ class LLMResult:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+# OpenAI-compatible services: base URL and the env var holding the key
+COMPAT = {
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "GEMINI_API_KEY"),
+    "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+}
+# free tiers are rate limited: minimum seconds between calls (override with LLM_MIN_INTERVAL_S)
+_last_call = [0.0]
+
+
+def _pace(provider: str) -> None:
+    if provider not in COMPAT:
+        return
+    gap = float(os.environ.get("LLM_MIN_INTERVAL_S", "4"))
+    wait = _last_call[0] + gap - time.time()
+    if wait > 0:
+        time.sleep(wait)
+    _last_call[0] = time.time()
+
+
+def _with_retry(fn, tries: int = 6):
+    """Retry on rate limits / transient errors with exponential backoff (5s, 10s, 20s, ...)."""
+    for i in range(tries):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 - provider SDKs raise different classes
+            msg = str(e).lower()
+            transient = any(k in msg for k in ("429", "rate", "quota", "overloaded", "503", "timeout", "resource_exhausted"))
+            if not transient or i == tries - 1:
+                raise
+            time.sleep(5 * 2 ** i)
 
 
 def _load_dotenv() -> None:
@@ -62,10 +96,15 @@ def complete(
         text = _mock_reply(system, user)
         return LLMResult(text=text, model=model, provider=provider, latency_s=time.time() - t0)
 
-    if provider == "openai":
+    if provider == "openai" or provider in COMPAT:
         from openai import OpenAI
 
-        client = OpenAI()
+        if provider in COMPAT:
+            base_url, key_env = COMPAT[provider]
+            client = OpenAI(base_url=base_url, api_key=os.environ[key_env])
+            _pace(provider)
+        else:
+            client = OpenAI()
         kwargs: dict[str, Any] = {
             "model": model,
             "messages": [
@@ -74,11 +113,13 @@ def complete(
             ],
             "max_completion_tokens": max_tokens,
         }
-        if reasoning_effort:
+        if reasoning_effort and provider != "openrouter":
             kwargs["reasoning_effort"] = reasoning_effort
         if temperature is not None:
             kwargs["temperature"] = temperature
-        resp = client.chat.completions.create(**kwargs)
+        if provider in COMPAT:  # not every compatible service accepts max_completion_tokens
+            kwargs["max_tokens"] = kwargs.pop("max_completion_tokens")
+        resp = _with_retry(lambda: client.chat.completions.create(**kwargs))
         usage = resp.usage
         return LLMResult(
             text=resp.choices[0].message.content or "",
@@ -107,7 +148,7 @@ def complete(
             kwargs["max_tokens"] = max(max_tokens, budget + 4096)
         elif temperature is not None:
             kwargs["temperature"] = temperature
-        resp = client.messages.create(**kwargs)
+        resp = _with_retry(lambda: client.messages.create(**kwargs))
         text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
         return LLMResult(
             text=text,

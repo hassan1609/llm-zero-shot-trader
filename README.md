@@ -51,6 +51,15 @@ cp .env.example .env          # API keys
 python -m pytest -q
 ```
 
+## Free path (no paid API credits)
+
+1. Run everything with `--provider mock` first; it costs nothing and checks the whole pipeline.
+2. Get a free key and set `provider` in `config.yaml`:
+   - `gemini`: key from Google AI Studio in `GEMINI_API_KEY`; use a model ID shown in AI Studio. Free-tier prompts may be used by Google to improve its products, so only send public data (CVE code and synthetic or anonymised prices are fine).
+   - `openrouter`: key in `OPENROUTER_API_KEY`; pick a model whose ID ends in `:free`. Free models have a small daily request cap, so spread runs over several days.
+3. Free tiers are rate-limited. Calls are spaced by `LLM_MIN_INTERVAL_S` (default 4 s) and retried with back-off on 429 errors. Runs are resumable, so stop and restart any time.
+4. Report the exact free model in the paper. If you later get a small budget, rerun only the main setting on one frontier model as a comparison.
+
 ## Workflow
 
 ```bash
