@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# market data is not redistributed
+data/bars/*
+data/universe.csv
+!data/bars/.gitkeep
+results/*
+!results/.gitkeep

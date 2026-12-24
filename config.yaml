@@ -1,0 +1,48 @@
+# Pin on day 1. The test window MUST start after the models' training cutoffs.
+models:
+  primary:
+    provider: openai              # openai | anthropic | mock
+    model: REPLACE_WITH_EXACT_MODEL_ID
+    training_cutoff: "YYYY-MM"
+  comparison:
+    provider: anthropic
+    model: REPLACE_WITH_EXACT_MODEL_ID
+    training_cutoff: "YYYY-MM"
+
+window:
+  start: "2026-07-01"             # first trading day in the test
+  end: "2026-10-31"
+  universe_file: data/universe.csv  # symbol list frozen as of `start` (survivorship control)
+
+orb:                              # port of QuantBot's ORB rules; keep in sync with your v4 settings
+  session_open: "09:15"
+  or_minutes: 15                  # opening range 09:15-09:30
+  last_entry: "14:30"             # no new signals after this
+  square_off: "15:15"             # intraday exit time
+  min_or_range_pct: 0.3           # skip days where OR is too tight (% of price)
+  max_or_range_pct: 2.5           # ... or too wide
+  volume_confirm: 1.2             # breakout bar volume >= 1.2 x 20-day avg volume at that minute
+  stop: or_opposite               # or_opposite | or_mid
+  target_r: 2.0                   # target = entry +- 2R
+  one_trade_per_symbol_day: true
+
+risk:
+  capital: 500000                 # INR, for sizing only
+  risk_per_trade_pct: 0.5         # 1.0x size risks 0.5% of capital
+
+costs:                            # NSE intraday equity, approximate; check against your broker's calculator
+  brokerage_per_order: 20         # INR cap
+  brokerage_pct: 0.03
+  stt_sell_pct: 0.025
+  exchange_txn_pct: 0.00297
+  sebi_per_crore: 10
+  stamp_buy_pct: 0.003
+  gst_pct: 18
+  slippage_pct_per_side: 0.05
+
+run:
+  repeats: 3
+  reasoning_effort: high
+  max_tokens: 2000
+  bars_in_snapshot: 30
+  input: numeric                  # numeric | chart  (ablation)
