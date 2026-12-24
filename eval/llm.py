@@ -5,6 +5,11 @@ Supported providers (set in config.yaml -> models[].provider):
   - "anthropic"  : Anthropic Messages API (needs ANTHROPIC_API_KEY)
   - "gemini"     : Google Gemini API via its OpenAI-compatible endpoint (needs GEMINI_API_KEY; has a free tier)
   - "openrouter" : OpenRouter, OpenAI-compatible; model ids ending in ":free" cost nothing (needs OPENROUTER_API_KEY)
+  - "claude_cli" : Claude Code headless (`claude -p`), uses your Claude Pro/Max login, no API key
+  - "codex_cli"  : Codex CLI (`codex exec`), uses your ChatGPT plan login
+  - "gemini_cli" : Gemini CLI headless, uses your Google AI Pro login
+                   (CLI runs go through each vendor's agent harness: report them as
+                    "model as shipped in its CLI", and log the model each run used)
   - "mock"       : deterministic fake model for smoke tests, no network, no cost
 
 Every call returns an LLMResult with the text, token counts and latency so the
@@ -92,6 +97,9 @@ def complete(
     _load_dotenv()
     t0 = time.time()
 
+    if provider in ("claude_cli", "codex_cli", "gemini_cli"):
+        return _cli_complete(provider, model, system, user, t0)
+
     if provider == "mock":
         text = _mock_reply(system, user)
         return LLMResult(text=text, model=model, provider=provider, latency_s=time.time() - t0)
@@ -161,6 +169,76 @@ def complete(
         )
 
     raise ValueError(f"unknown provider: {provider}")
+
+
+def _cli_complete(provider: str, model: str, system: str, user: Any, t0: float) -> LLMResult:
+    """Run one prompt through a subscription-backed CLI agent in a fresh, empty folder.
+
+    The system prompt is sent as the first part of the message for all three CLIs, so
+    the setup is the same across vendors. Images are not supported on this path.
+    model="default" lets the CLI pick its default model; the model actually used is logged.
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    if not isinstance(user, str):
+        raise ValueError("CLI providers take text prompts only (no images)")
+    prompt = f"{system}\n\n---\n\n{user}\n\nReply with your final answer only. Do not run tools or edit files."
+    exe = {"claude_cli": "claude", "codex_cli": "codex", "gemini_cli": "gemini"}[provider]
+    path = shutil.which(exe)
+    if not path:
+        raise RuntimeError(f"`{exe}` not found on PATH; install and sign in to it first")
+    timeout = int(os.environ.get("LLM_CLI_TIMEOUT_S", "600"))
+    with tempfile.TemporaryDirectory() as wd:
+        used_model, tin, tout = model, 0, 0
+        if provider == "claude_cli":
+            cmd = [path, "-p", "--output-format", "json", "--max-turns", "1"]
+            if model and model != "default":
+                cmd += ["--model", model]
+            out = _with_retry(lambda: _run(cmd, prompt, wd, timeout))
+            d = json.loads(out)
+            if d.get("is_error"):
+                raise RuntimeError(f"claude error: {str(d.get('result'))[:300]}")
+            text = d.get("result", "")
+            u = d.get("usage") or {}
+            tin, tout = u.get("input_tokens", 0), u.get("output_tokens", 0)
+            used_model = ",".join((d.get("modelUsage") or {}).keys()) or model
+        elif provider == "codex_cli":
+            last = os.path.join(wd, "last.txt")
+            cmd = [path, "exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "-o", last]
+            if model and model != "default":
+                cmd += ["--model", model]
+            cmd.append("-")  # prompt from stdin
+            _with_retry(lambda: _run(cmd, prompt, wd, timeout))
+            text = open(last, encoding="utf-8").read() if os.path.exists(last) else ""
+        else:
+            cmd = [path, "--output-format", "json"]
+            if model and model != "default":
+                cmd += ["-m", model]
+            out = _with_retry(lambda: _run(cmd, prompt, wd, timeout))
+            d = json.loads(out[out.find("{"):])
+            if d.get("error"):
+                raise RuntimeError(f"gemini error: {d['error']}")
+            text = d.get("response", "")
+            models = (d.get("stats") or {}).get("models") or {}
+            used_model = ",".join(models.keys()) or model
+            for mm in models.values():
+                tin += (mm.get("tokens") or {}).get("prompt", 0)
+                tout += (mm.get("tokens") or {}).get("candidates", 0)
+    return LLMResult(text=text, model=used_model, provider=provider, input_tokens=tin,
+                     output_tokens=tout, latency_s=time.time() - t0)
+
+
+def _run(cmd: list[str], stdin_text: str, cwd: str, timeout: int) -> str:
+    import subprocess
+
+    r = subprocess.run(cmd, input=stdin_text, capture_output=True, text=True, cwd=cwd,
+                       timeout=timeout, encoding="utf-8")
+    if r.returncode != 0:
+        # include stderr so _with_retry can spot rate-limit messages
+        raise RuntimeError(f"{cmd[0]} exit {r.returncode}: {(r.stderr or r.stdout)[-500:]}")
+    return r.stdout
 
 
 def extract_json(text: str) -> dict[str, Any] | None:
