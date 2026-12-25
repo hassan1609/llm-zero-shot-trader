@@ -89,8 +89,12 @@ def _usage_limit_wait(msg: str) -> float | None:
     import datetime as _dt
     import re as _re
 
-    if "usage limit" not in msg and "limit reached" not in msg:
+    if not any(k in msg for k in ("usage limit", "limit reached", "quota reached", "quota exceeded")):
         return None
+    m = _re.search(r"resets? in (?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?", msg)  # antigravity: "Resets in 3h52m32s"
+    if m and (m.group(1) or m.group(2)):
+        n = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60
+        return min(n + 180, 8 * 3600)
     m = _re.search(r"try again at (\d{1,2}):(\d{2})\s*(am|pm)?", msg)
     if m:
         h, mi = int(m.group(1)), int(m.group(2))
