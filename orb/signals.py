@@ -2,7 +2,7 @@
 
     python -m orb.signals            -> results/signals.csv
 
-A signal fires on the first 1-minute bar after the opening range whose close breaks
+A signal fires on the first bar (1-minute by default; see orb.bar_minutes) after the opening range whose close breaks
 the OR high (long) or OR low (short), subject to the filters in config.yaml.
 This is a simplified port of QuantBot's rules; align it with your v4 config before
 the main run and note any differences in the paper.
@@ -34,7 +34,7 @@ def signals_for_symbol(df: pd.DataFrame, symbol: str, cfg: dict, start: str, end
         if not (pd.Timestamp(start).date() <= day <= pd.Timestamp(end).date()):
             continue
         rng = d[(d["tod"] >= o["session_open"]) & (d["tod"] < or_end)]
-        if len(rng) < o["or_minutes"] * 0.8:
+        if len(rng) < (o["or_minutes"] / o.get("bar_minutes", 1)) * 0.8:
             continue
         hi, lo = rng["high"].max(), rng["low"].min()
         mid = (hi + lo) / 2

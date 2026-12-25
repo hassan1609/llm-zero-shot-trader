@@ -1,21 +1,22 @@
 # Pin on day 1. The test window MUST start after the models' training cutoffs.
 models:
   primary:
-    provider: openai              # openai | anthropic | gemini | openrouter | mock
-    model: REPLACE_WITH_EXACT_MODEL_ID
-    training_cutoff: "YYYY-MM"
+    provider: codex_cli           # ChatGPT plan via Codex CLI
+    model: gpt-6.3-astra
+    training_cutoff: "unknown"
   comparison:
-    provider: anthropic
-    model: REPLACE_WITH_EXACT_MODEL_ID
-    training_cutoff: "YYYY-MM"
+    provider: antigravity_cli     # Google AI plan via Antigravity CLI
+    model: gemini-4-neon-high
+    training_cutoff: "2026-03"
 
 window:
-  start: "2026-07-01"             # first trading day in the test
-  end: "2026-10-31"
+  start: "2026-11-24"             # first trading day in the test (20 trading days of history before it)
+  end: "2026-12-24"
   universe_file: data/universe.csv  # symbol list frozen as of `start` (survivorship control)
 
 orb:                              # port of QuantBot's ORB rules; keep in sync with your v4 settings
   session_open: "09:15"
+  bar_minutes: 5                  # bar size in data/bars (Yahoo gives 5-minute NSE bars for the last 60 days)
   or_minutes: 15                  # opening range 09:15-09:30
   last_entry: "14:30"             # no new signals after this
   square_off: "15:15"             # intraday exit time

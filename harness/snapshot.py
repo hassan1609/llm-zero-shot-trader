@@ -70,10 +70,10 @@ def build_snapshot(bars: pd.DataFrame, signal: dict, n_bars: int = 30) -> dict:
     return snap
 
 
-def to_prompt(snap: dict) -> str:
+def to_prompt(snap: dict, bar_minutes: int = 1) -> str:
     head = {k: v for k, v in snap.items() if not k.startswith("_") and k != "bars"}
     lines = ["Signal:"] + [f"  {k}: {v}" for k, v in head.items()]
-    lines.append("\nLast 1-minute bars (time, open, high, low, close, volume):")
+    lines.append(f"\nLast {bar_minutes}-minute bars (time, open, high, low, close, volume):")
     for b in snap["bars"]:
         lines.append(f"  {b['tod']}  {b['open']:.2f}  {b['high']:.2f}  {b['low']:.2f}  {b['close']:.2f}  {int(b['volume'])}")
     return "\n".join(lines)

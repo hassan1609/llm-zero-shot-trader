@@ -92,10 +92,10 @@ def main() -> None:
                 bars_cache[s["symbol"]] = load_bars(s["symbol"])
             snap = build_snapshot(bars_cache[s["symbol"]], s, cfg["run"]["bars_in_snapshot"])
             if inp == "numeric":
-                user = to_prompt(snap)
+                user = to_prompt(snap, cfg["orb"].get("bar_minutes", 1))
             else:
                 img = render(snap, ROOT / "results" / "charts" / f"{s['signal_id']}.png")
-                head = to_prompt(snap).split("\nLast 1-minute bars")[0]
+                head = to_prompt(snap, cfg["orb"].get("bar_minutes", 1)).split("\nLast ")[0]
                 user = [{"type": "text", "text": head + "\n\nThe chart shows the last 30 one-minute bars."},
                         {"type": "image_png", "path": str(img)}]
             for r in range(1, repeats + 1):
