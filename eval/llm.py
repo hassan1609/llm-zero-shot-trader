@@ -19,6 +19,7 @@ analysis can report cost the way the GT RAIL Astra study reported tokens/time.
 from __future__ import annotations
 
 import json
+import re
 import os
 import time
 from dataclasses import asdict, dataclass, field
@@ -99,7 +100,7 @@ def complete(
     t0 = time.time()
 
     if provider in ("claude_cli", "codex_cli", "gemini_cli", "antigravity_cli"):
-        return _cli_complete(provider, model, system, user, t0)
+        return _cli_complete(provider, model, system, user, t0, reasoning_effort)
 
     if provider == "mock":
         text = _mock_reply(system, user)
@@ -172,7 +173,7 @@ def complete(
     raise ValueError(f"unknown provider: {provider}")
 
 
-def _cli_complete(provider: str, model: str, system: str, user: Any, t0: float) -> LLMResult:
+def _cli_complete(provider: str, model: str, system: str, user: Any, t0: float, reasoning_effort: str | None = None) -> LLMResult:
     """Run one prompt through a subscription-backed CLI agent in a fresh, empty folder.
 
     The system prompt is sent as the first part of the message for all three CLIs, so
@@ -217,9 +218,20 @@ def _cli_complete(provider: str, model: str, system: str, user: Any, t0: float) 
             cmd = [path, "exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "-o", last]
             if model and model != "default":
                 cmd += ["--model", model]
+            if reasoning_effort:
+                cmd += ["-c", f'model_reasoning_effort="{reasoning_effort}"']
             cmd.append("-")  # prompt from stdin
-            _with_retry(lambda: _run(cmd, prompt, wd, timeout))
+            err = _with_retry(lambda: _run(cmd, prompt, wd, timeout, want_stderr=True))
             text = open(last, encoding="utf-8").read() if os.path.exists(last) else ""
+            # codex prints a header (model, reasoning effort) and a "tokens used" total on stderr
+            mm = re.search(r"^model:\s*(\S+)", err, re.M)
+            used_model = mm.group(1) if mm else model
+            me = re.search(r"^reasoning effort:\s*(\S+)", err, re.M)
+            if me:
+                used_model += f" (reasoning {me.group(1)})"
+            mt = re.search(r"tokens used\s*\n?\s*([\d,]+)", err)
+            if mt:
+                tin = int(mt.group(1).replace(",", ""))  # total (input+output); codex reports only the sum
         elif provider == "antigravity_cli":
             cmd = [path, "-p", prompt, "--output-format", "json", "--sandbox", "--disable-slash-commands",
                    "--print-timeout", f"{timeout}s"]
@@ -251,7 +263,7 @@ def _cli_complete(provider: str, model: str, system: str, user: Any, t0: float) 
                      output_tokens=tout, latency_s=time.time() - t0)
 
 
-def _run(cmd: list[str], stdin_text: str, cwd: str, timeout: int) -> str:
+def _run(cmd: list[str], stdin_text: str, cwd: str, timeout: int, want_stderr: bool = False) -> str:
     import subprocess
 
     r = subprocess.run(cmd, input=stdin_text, capture_output=True, text=True, cwd=cwd,
@@ -259,7 +271,7 @@ def _run(cmd: list[str], stdin_text: str, cwd: str, timeout: int) -> str:
     if r.returncode != 0:
         # include stderr so _with_retry can spot rate-limit messages
         raise RuntimeError(f"{cmd[0]} exit {r.returncode}: {(r.stderr or r.stdout)[-500:]}")
-    return r.stdout
+    return r.stderr if want_stderr else r.stdout
 
 
 def extract_json(text: str) -> dict[str, Any] | None:
@@ -326,6 +338,8 @@ def _anthropic_parts(user: str | list[dict[str, Any]]) -> Any:
 def _mock_reply(system: str, user: Any) -> str:
     """A fixed, schema-valid answer so pipelines can be tested offline."""
     s = system.lower()
+    if "embedded c developer" in s:
+        return "```c\n#include \"task.h\"\n/* mock: no implementation */\n```"
     if "embedded rtos" in s:
         return json.dumps(
             {
@@ -344,9 +358,5 @@ def _mock_reply(system: str, user: Any) -> str:
             }
         )
     if "opening range breakout" in s:
-        # deterministic pseudo-decision from the prompt text so arms differ in smoke tests
-        h = sum(map(ord, str(user))) % 3
-        action = "skip" if h == 0 else "take"
-        return json.dumps({"action": action, "size": [None, 0.5, 1.0][h], "stop": None, "target": None,
-                           "reason": "mock", "confidence": [0.3, 0.55, 0.7][h]})
+        return json.dumps({"action": "take", "size": 0.5, "stop": None, "target": None, "reason": "mock", "confidence": 0.5})
     return json.dumps({"answer": "mock"})
