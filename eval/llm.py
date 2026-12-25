@@ -59,17 +59,55 @@ def _pace(provider: str) -> None:
     _last_call[0] = time.time()
 
 
-def _with_retry(fn, tries: int = 6):
-    """Retry on rate limits / transient errors with exponential backoff (5s, 10s, 20s, ...)."""
-    for i in range(tries):
+def _with_retry(fn, tries: int = 6, max_limit_waits: int = 4):
+    """Retry on rate limits / transient errors with exponential backoff (5s, 10s, 20s, ...).
+
+    A subscription usage limit ("You've hit your usage limit ... try again at 6:19 PM") is not an error
+    in the study: wait until the stated reset time (plus a margin, at most 8 hours) and carry on.
+    """
+    i = waits = 0
+    while True:
         try:
             return fn()
         except Exception as e:  # noqa: BLE001 - provider SDKs raise different classes
             msg = str(e).lower()
+            wait = _usage_limit_wait(msg)
+            if wait is not None and waits < max_limit_waits:
+                waits += 1
+                print(f"[llm] usage limit reached; sleeping {wait / 60:.0f} min until it resets", flush=True)
+                time.sleep(wait)
+                continue
             transient = any(k in msg for k in ("429", "rate", "quota", "overloaded", "503", "timeout", "resource_exhausted"))
-            if not transient or i == tries - 1:
+            if not transient or i >= tries - 1:
                 raise
             time.sleep(5 * 2 ** i)
+            i += 1
+
+
+def _usage_limit_wait(msg: str) -> float | None:
+    """Seconds to wait for a plan usage limit to reset, or None if msg is not a usage-limit error."""
+    import datetime as _dt
+    import re as _re
+
+    if "usage limit" not in msg and "limit reached" not in msg:
+        return None
+    m = _re.search(r"try again at (\d{1,2}):(\d{2})\s*(am|pm)?", msg)
+    if m:
+        h, mi = int(m.group(1)), int(m.group(2))
+        if m.group(3) == "pm" and h != 12:
+            h += 12
+        if m.group(3) == "am" and h == 12:
+            h = 0
+        now = _dt.datetime.now()
+        at = now.replace(hour=h, minute=mi, second=0, microsecond=0)
+        if at <= now:
+            at += _dt.timedelta(days=1)
+        return min((at - now).total_seconds() + 120, 8 * 3600)
+    m = _re.search(r"in (\d+)\s*(minute|min|hour|hr)", msg)
+    if m:
+        n = int(m.group(1)) * (3600 if m.group(2).startswith("h") else 60)
+        return min(n + 120, 8 * 3600)
+    return 30 * 60  # reset time not stated: try again in half an hour
 
 
 def _load_dotenv() -> None:
