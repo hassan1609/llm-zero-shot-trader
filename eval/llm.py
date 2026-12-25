@@ -338,8 +338,6 @@ def _anthropic_parts(user: str | list[dict[str, Any]]) -> Any:
 def _mock_reply(system: str, user: Any) -> str:
     """A fixed, schema-valid answer so pipelines can be tested offline."""
     s = system.lower()
-    if "embedded c developer" in s:
-        return "```c\n#include \"task.h\"\n/* mock: no implementation */\n```"
     if "embedded rtos" in s:
         return json.dumps(
             {
@@ -358,5 +356,9 @@ def _mock_reply(system: str, user: Any) -> str:
             }
         )
     if "opening range breakout" in s:
-        return json.dumps({"action": "take", "size": 0.5, "stop": None, "target": None, "reason": "mock", "confidence": 0.5})
+        # deterministic pseudo-decision from the prompt text so arms differ in smoke tests
+        h = sum(map(ord, str(user))) % 3
+        action = "skip" if h == 0 else "take"
+        return json.dumps({"action": action, "size": [None, 0.5, 1.0][h], "stop": None, "target": None,
+                           "reason": "mock", "confidence": [0.3, 0.55, 0.7][h]})
     return json.dumps({"answer": "mock"})
